@@ -440,6 +440,39 @@ def _resolve_chat_session(db: Any, session_ref: str) -> tuple[str, str]:
     return resolved_id, str(candidate.get("session_key") or reference).strip()
 
 
+def _open_transcript_reader(profile: str | None = None):
+    """Open the profile's existing state store through Hermes' read-only storage API."""
+    from persistence_assembly import open_persistence_reader
+
+    home = _profile_home(profile or "default")
+    if home is None:
+        raise ValueError(f"Invalid Hermes profile for transcript read: {profile!r}")
+    return open_persistence_reader(home)
+
+
+def _resume_display_rows(db: Any, session_id: str, profile: str | None) -> list[dict[str, Any]]:
+    """Read display-history rows across both the legacy and current Hermes storage interfaces."""
+    legacy_reader = getattr(db, "get_resume_conversations", None)
+    if callable(legacy_reader):
+        legacy_result = legacy_reader(session_id)
+        if not isinstance(legacy_result, tuple) or len(legacy_result) < 2:
+            raise TypeError("Legacy SessionDB resume reader returned an unexpected value")
+        rows = legacy_result[1]
+        return rows if isinstance(rows, list) else []
+
+    with _open_transcript_reader(profile) as persistence:
+        display = persistence.messages.read_resume_conversations(session_id).display
+        rows: list[dict[str, Any]] = []
+        for message in display:
+            row = message.as_openai_message()
+            if message.row_id is not None:
+                row["_row_id"] = int(message.row_id)
+            if message.timestamp is not None:
+                row["timestamp"] = message.timestamp
+            rows.append(row)
+        return rows
+
+
 def _resolve_chat_reference(
     db: Any,
     session_id: str | None = None,
@@ -484,7 +517,7 @@ def load_chat_transcript(
                     session_title = raw_title.strip()
         except Exception:
             session_title = None
-        display_rows = db.get_resume_conversations(resolved_id)[1] if db is not None else []
+        display_rows = _resume_display_rows(db, resolved_id, profile) if db is not None else []
         tool_args = _collect_tool_call_arguments(display_rows)
         messages: list[dict[str, Any]] = []
         for row in display_rows:

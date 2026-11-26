@@ -36,6 +36,15 @@ else:
     else:
         import local_telemetry_server
 
+        def _use_fixture_transcript_reader(monkeypatch, db_path):
+            from persistence_assembly import open_persistence_reader
+
+            monkeypatch.setattr(
+                mission_control_agents,
+                "_open_transcript_reader",
+                lambda _profile: open_persistence_reader(db_path),
+            )
+
         @pytest.mark.parametrize("profile_kwargs", [{}, {"profile": "fixture-bot"}], ids=["default", "explicit-profile"])
         def test_load_chat_message_timestamps_reads_resolved_sessiondb_rows(tmp_path, monkeypatch, profile_kwargs):
             db_path = tmp_path / "state.db"
@@ -83,6 +92,7 @@ else:
                 return SessionDB(db_path=db_path, read_only=True)
 
             monkeypatch.setattr(mission_control_agents, "_try_get_session_db", open_fixture_db)
+            _use_fixture_transcript_reader(monkeypatch, db_path)
             payload = mission_control_agents.load_chat_transcript(session_key="large-key", **profile_kwargs)
 
             assert requested_profiles == [profile_kwargs.get("profile")]
@@ -119,6 +129,7 @@ else:
                 return SessionDB(db_path=db_path, read_only=True)
 
             monkeypatch.setattr(mission_control_agents, "_try_get_session_db", open_fixture_db)
+            _use_fixture_transcript_reader(monkeypatch, db_path)
             kwargs = {**profile_kwargs, "session_key": "paged-key"}
             full = mission_control_agents.load_chat_transcript(**kwargs)
             all_ids = [row["id"] for row in full["messages"]]
