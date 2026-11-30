@@ -5,5 +5,5 @@
 # (pywebpush only). The terminal PTY server and its integration tests require
 # websockets, so it remains a base dependency.
 psutil>=7.2.2
-PyYAML>=6.0.3
+PyYAML>=6.0.4
 websockets>=17.4
