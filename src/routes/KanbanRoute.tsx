@@ -651,7 +651,6 @@ export function KanbanRoute() {
 
   // --- Board list + board load ---
   const refresh = useCallback(async (boardSlug?: string) => {
-    if (!storedToken) return;
     setRefreshing(true);
     setError(null);
     try {

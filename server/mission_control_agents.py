@@ -387,7 +387,27 @@ def _get_db_rich_row(db: Any, session_id: str) -> dict[str, Any] | None:
     if db is None:
         return None
     try:
-        row = db._get_session_rich_row(session_id, compact_rows=True)
+        rows = db.list_sessions_rich(
+            limit=10000,
+            offset=0,
+            id_query=session_id,
+            include_children=True,
+            include_archived=True,
+            include_hidden=True,
+            compact_rows=True,
+        )
+        if isinstance(rows, list):
+            row = next(
+                (candidate for candidate in rows
+                 if isinstance(candidate, dict) and str(candidate.get("id") or "") == session_id),
+                None,
+            )
+            if row is not None:
+                return row
+    except Exception:
+        pass
+    try:
+        row = db.get_session(session_id)
         return row if isinstance(row, dict) else None
     except Exception:
         return None

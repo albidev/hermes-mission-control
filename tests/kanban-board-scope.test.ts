@@ -19,7 +19,7 @@ const server = await createServer({
       if (/\/i18n(?:\.tsx)?$/.test(id)) return '\0kanban-test-i18n';
     },
     load(id) {
-      if (id === '\0kanban-test-store') return "export const useMissionControl = () => ({ storedToken: 'fixture-token' });";
+      if (id === '\0kanban-test-store') return "export const useMissionControl = () => ({ storedToken: globalThis.__mcTestStoredToken });";
       if (id === '\0kanban-test-i18n') return 'export const useI18n = () => ({ t: key => key });';
     },
   }],
@@ -84,7 +84,7 @@ function mount(Route) {
   };
 }
 
-async function withRoute(context, run) {
+async function withRoute(context, run, token = 'fixture-token') {
   const writes = [];
   const task = { id: 't_fixture', title: 'Fixture', status: 'todo', priority: 0 };
   const board = { columns: [{ name: 'todo', tasks: [task] }, { name: 'triage', tasks: [] }] };
@@ -105,6 +105,7 @@ async function withRoute(context, run) {
     }
     return Response.json(payload);
   });
+  globalThis.__mcTestStoredToken = token;
   const { KanbanRoute } = await server.ssrLoadModule('/src/routes/KanbanRoute.tsx');
   const harness = mount(KanbanRoute);
   try {
@@ -112,8 +113,18 @@ async function withRoute(context, run) {
     await run(harness, writes);
   } finally {
     harness.unmount();
+    delete globalThis.__mcTestStoredToken;
   }
 }
+
+test('board loading settles when the proxy supplies auth without a browser-held token', async context => {
+  await withRoute(context, async harness => {
+    const elements = harness.elements();
+    const todoColumn = elements.find(node => node.props.name === 'todo' && Array.isArray(node.props.tasks));
+    assert.ok(todoColumn?.props.tasks.some(task => task.title === 'Fixture'));
+    assert.ok(!elements.some(node => node.props.children === 'Loading board…'));
+  }, '');
+});
 
 test('rendered drop callback scopes updates to the selected board, including after switching', async context => {
   await withRoute(context, async (harness, writes) => {
