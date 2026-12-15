@@ -23,6 +23,39 @@ class MissionControlSessionOrderTests(unittest.TestCase):
             mission_control_agents._SESSION_CATALOG_INFLIGHT.clear()
             mission_control_agents._SESSION_CATALOG_FAILURES.clear()
 
+    def test_rich_row_uses_public_session_list_query(self):
+        expected = {"id": "session-1", "message_count": 14, "estimated_cost_usd": 0.25}
+
+        class PublicApiOnlyDb:
+            def list_sessions_rich(self, **kwargs):
+                self.kwargs = kwargs
+                return [{"id": "session-1-extra"}, expected]
+
+        db = PublicApiOnlyDb()
+        actual = mission_control_agents._get_db_rich_row(db, "session-1")
+
+        self.assertEqual(actual, expected)
+        self.assertEqual(db.kwargs["id_query"], "session-1")
+        self.assertTrue(db.kwargs["include_children"])
+        self.assertTrue(db.kwargs["include_archived"])
+        self.assertTrue(db.kwargs["include_hidden"])
+        self.assertTrue(db.kwargs["compact_rows"])
+
+    def test_rich_row_falls_back_to_public_get_session(self):
+        expected = {"id": "session-2", "title": "Recovered title"}
+
+        class PublicApiOnlyDb:
+            def list_sessions_rich(self, **kwargs):
+                return [{"id": "other-session"}]
+
+            def get_session(self, session_id):
+                self.asserted_session_id = session_id
+                return expected
+
+        db = PublicApiOnlyDb()
+        self.assertEqual(mission_control_agents._get_db_rich_row(db, "session-2"), expected)
+        self.assertEqual(db.asserted_session_id, "session-2")
+
     def test_agent_trace_extracts_reasoning_from_bot_reasoning_details(self):
         payload = mission_control_agents._build_trace_from_messages(
             {"sessionId": "bot-session", "status": "live"},
@@ -129,7 +162,7 @@ class MissionControlSessionOrderTests(unittest.TestCase):
                     return [{"id": "20260913_152827_5ed6a5cf"}]
                 return []
 
-            def _get_session_rich_row(self, session_id, **kwargs):
+            def get_session(self, session_id):
                 return {"id": session_id, "source": "discord", "message_count": 78}
 
             def resolve_resume_session_id(self, session_id):
@@ -156,7 +189,7 @@ class MissionControlSessionOrderTests(unittest.TestCase):
             def list_sessions_rich(self, **kwargs):
                 return []
 
-            def _get_session_rich_row(self, session_id, **kwargs):
+            def get_session(self, session_id):
                 return {"id": session_id, "source": "tui", "message_count": 3}
 
             def resolve_resume_session_id(self, session_id):
@@ -614,9 +647,9 @@ class MissionControlSessionOrderTests(unittest.TestCase):
         calls = {}
 
         class FakeDb:
-            def _get_session_rich_row(self, session_id, **kwargs):
+            def list_sessions_rich(self, **kwargs):
                 calls.update(kwargs)
-                return {"id": session_id}
+                return [{"id": "session-1"}]
 
         row = mission_control_agents._get_db_rich_row(FakeDb(), "session-1")
 
