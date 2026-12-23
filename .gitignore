@@ -27,3 +27,10 @@ server/last_room.json
 # They live in ~/.hermes/plans/ and are never part of the product.
 .hermes/plans/
 tsconfig.tsbuildinfo
+
+# Local agent tooling and scratch evidence — generated per checkout, never product source.
+AGENTS.md
+CLAUDE.md
+.claude/
+evidence/
+mc-sessions-codex-result.md
