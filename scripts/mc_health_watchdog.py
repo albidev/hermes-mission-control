@@ -29,6 +29,10 @@ class HealthFailure(ValueError):
     """Only static, credential-free diagnostics may use this exception."""
 
 
+class UnverifiedCheck(HealthFailure):
+    """A check that cannot safely run without an interactive user credential."""
+
+
 class CheckDeadline(BaseException):
     pass
 
@@ -100,8 +104,13 @@ def probe_websocket(api):
 
     content_type, html = api.read('frontend', '/api/gateway-root', json_body=False)
     match = re.search(r'__HERMES_SESSION_TOKEN__\s*(?:=|:)\s*["\x27]([^"\x27]+)["\x27]', html)
-    if 'html' not in content_type or not match:
-        raise HealthFailure('Loopback WebSocket credential unavailable')
+    if 'html' not in content_type:
+        raise HealthFailure('Gateway root credential response is not HTML')
+    if not match:
+        auth_mode = re.search(r'__HERMES_AUTH_REQUIRED__\s*=\s*(true|false)', html)
+        if auth_mode:
+            raise UnverifiedCheck('Interactive WebSocket credential unavailable to no-agent watchdog')
+        raise HealthFailure('Gateway root auth bootstrap missing')
     url = api.targets['frontend'].replace('http://', 'ws://', 1) + '/api/ws?' + urlencode({'token': match.group(1)})
     with connect(url, open_timeout=4, close_timeout=1, proxy=None) as socket:
         event = json.loads(socket.recv(timeout=4))
@@ -129,6 +138,9 @@ def check_health(targets, token, *, service_probe=service_status):
         try:
             checks[name] = {'status': 'ok', 'detail': probe()}
             return checks[name]['detail']
+        except UnverifiedCheck as exc:
+            checks[name] = {'status': 'unverified', 'detail': str(exc)}
+            return None
         except Exception as exc:
             checks[name] = {'status': 'failed', 'error': safe_error(exc)}
             return None
@@ -233,28 +245,43 @@ def check_health(targets, token, *, service_probe=service_status):
             return detail
         check(label, service)
     failed = [name for name, detail in checks.items() if detail['status'] == 'failed']
-    return {'status': 'failed' if failed else 'ok', 'failed_checks': failed, 'checks': checks}
+    unverified = [name for name, detail in checks.items() if detail['status'] == 'unverified']
+    overall_status = 'failed' if failed else 'partial' if unverified else 'ok'
+    return {'status': overall_status, 'failed_checks': failed, 'unverified_checks': unverified, 'checks': checks}
 
 
 def render_report(report, *, compact=False, event=None):
     checks = report.get('checks', {})
     failed = report.get('failed_checks', [])
-    ok = report.get('status') == 'ok'
-    heading = '✅ operativo' if ok else '❌ degradato'
-    if event == 'recovered':
+    unverified = report.get('unverified_checks', [])
+    status = report.get('status')
+    ok = status == 'ok'
+    partial = status == 'partial'
+    heading = '✅ operativo' if ok else '⚠️ operativo con copertura parziale' if partial else '❌ degradato'
+    if event == 'recovered' and ok:
         heading = '✅ ripristinato dopo un errore'
+    elif event == 'coverage_restored' and ok:
+        heading = '✅ copertura completa ripristinata'
     elif event == 'initial':
-        heading = '✅ monitor attivato' if ok else heading
+        heading = '✅ monitor attivato' if ok else '⚠️ monitor attivato con copertura parziale' if partial else heading
+    elif event == 'partial':
+        heading = '⚠️ copertura parziale: un controllo non è verificabile'
     lines = ['# 🛰️ Mission Control · Health report', '', f'**Esito:** {heading}']
     if not compact:
         lines += [f"**Verifica:** {report.get('checked_at', '—')} · {report.get('duration_seconds', '—')} s"]
-    if compact and not ok:
+    if compact and status == 'failed':
         # Keep incident signatures stable: no time, latency, PIDs or healthy metrics.
         lines += ['', '## Controlli falliti']
         lines += [f"- **{name}:** {checks[name].get('error', 'failed')}" for name in failed]
+    elif compact and partial:
+        lines += ['', '## Controlli non verificabili']
+        lines += [f"- **{name}:** {checks[name].get('detail', 'unverified')}" for name in unverified]
     else:
         passed = sum(detail['status'] == 'ok' for detail in checks.values())
-        lines += [f'**Controlli:** {passed}/{len(checks)} superati', '']
+        summary = f'**Controlli:** {passed}/{len(checks)} superati'
+        if partial:
+            summary += f'; {len(unverified)} non verificabile'
+        lines += [summary, '']
         if not compact:
             lines += ['| Controllo | Esito | Dettaglio |', '|---|---|---|']
         for name, detail in checks.items():
@@ -262,7 +289,7 @@ def render_report(report, *, compact=False, event=None):
             if isinstance(value, dict):
                 value = f"PID {value.get('pid', '—')}"
             value = str(value).replace('|', '/').replace('\n', ' ')
-            badge = {'ok': '✅', 'failed': '❌', 'skipped': '⏭️'}[detail['status']]
+            badge = {'ok': '✅', 'failed': '❌', 'skipped': '⏭️', 'unverified': '⚠️'}[detail['status']]
             lines.append(f'- {badge} **{name}**: {value}' if compact else f'| {name} | {badge} | {value} |')
     lines += ['', '**Limiti:** nessun completion, apprendimento o riavvio; nessuna simulazione di un turno chat. Se lo scheduler Hermes si ferma, questo cron non può inviare alert.', '']
     return '\n'.join(lines)
@@ -300,7 +327,7 @@ def run_watchdog(home, targets, token, *, service_probe=service_status):
     if path.exists():
         try:
             previous = json.loads(path.read_text())['status']
-            if previous not in {'ok', 'failed'}:
+            if previous not in {'ok', 'partial', 'failed'}:
                 raise HealthFailure('Invalid prior watchdog status')
         except Exception as exc:
             state_error = safe_error(exc)
@@ -309,7 +336,18 @@ def run_watchdog(home, targets, token, *, service_probe=service_status):
         report['checks']['watchdog_state'] = {'status': 'failed', 'error': state_error}
         report['failed_checks'].append('watchdog_state')
         report['status'] = 'failed'
-    event = 'failed' if report['status'] == 'failed' else 'recovered' if previous == 'failed' else 'initial' if previous is None else None
+    if report['status'] == 'failed':
+        event = 'failed'
+    elif previous is None:
+        event = 'initial'
+    elif report['status'] == 'partial' and previous != 'partial':
+        event = 'partial'
+    elif report['status'] == 'ok' and previous == 'failed':
+        event = 'recovered'
+    elif report['status'] == 'ok' and previous == 'partial':
+        event = 'coverage_restored'
+    else:
+        event = None
     report['event'] = event
     private_write(home / 'run/mc-health-watchdog.md', render_report(report, event=event))
     private_write(path, json.dumps(report, ensure_ascii=False, indent=2) + '\n')
@@ -355,7 +393,7 @@ def main():
                 report, output = run_watchdog(args.home, targets, token)
         if output:
             print(output, end='')
-        return 0 if report['status'] == 'ok' else 1
+        return 0 if report['status'] in {'ok', 'partial'} else 1
     except (Exception, CheckDeadline) as exc:
         report = {'status': 'failed', 'failed_checks': ['watchdog'], 'checks': {'watchdog': {'status': 'failed', 'error': safe_error(exc)}}}
         print(render_report(report, compact=True))

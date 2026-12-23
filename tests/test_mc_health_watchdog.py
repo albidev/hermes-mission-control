@@ -21,6 +21,7 @@ class MCHealthTests(unittest.TestCase):
     def setUpClass(cls):
         cls.fault = None
         cls.session_query = None
+        cls.ws_credential_unavailable = False
 
         def http_response(connection, status, body, content_type='application/json'):
             response = connection.respond(status, body)
@@ -46,6 +47,8 @@ class MCHealthTests(unittest.TestCase):
             if path == '/src/main.tsx':
                 return http_response(connection, HTTPStatus.OK, 'import React from "/deps/react.js"; createRoot(document.getElementById("root"));', 'text/javascript')
             if path == '/api/gateway-root':
+                if cls.ws_credential_unavailable:
+                    return http_response(connection, HTTPStatus.OK, 'window.__HERMES_AUTH_REQUIRED__=false;', 'text/html')
                 return http_response(connection, HTTPStatus.OK, 'window.__HERMES_SESSION_TOKEN__="fixture-ws-secret"', 'text/html')
             payloads = {
                 '/api/status': {'gateway_running': True, 'gateway_state': 'running', 'overall': 'ok', 'install_id': 'fixture-host'},
@@ -108,6 +111,25 @@ class MCHealthTests(unittest.TestCase):
         self.assertEqual(denied['status'], 'failed')
         self.assertNotIn('wrong-secret', checker.render_report(denied))
 
+    def test_missing_background_websocket_identity_is_explicitly_unverified(self):
+        checker = self.load_checker()
+        targets = {name: self.url for name in ['frontend', 'backend', 'telemetry']}
+        services = lambda label: {'running': True, 'pid': 123}
+        self.__class__.ws_credential_unavailable = True
+        try:
+            report = checker.check_health(targets, 'fixture-secret', service_probe=services)
+            self.assertEqual(report['status'], 'partial')
+            self.assertEqual(report['failed_checks'], [])
+            self.assertEqual(report['unverified_checks'], ['chat_websocket'])
+            self.assertEqual(report['checks']['chat_websocket']['status'], 'unverified')
+            text = checker.render_report(report)
+            self.assertIn('parziale', text.lower())
+            self.assertIn('non verificabile', text.lower())
+            self.assertNotIn('fixture-secret', text)
+            self.assertNotIn('fixture-ws-secret', text)
+        finally:
+            self.__class__.ws_credential_unavailable = False
+
     def test_delivery_transitions_preserve_failures_without_spamming_successes(self):
         import tempfile
         import json
@@ -139,6 +161,19 @@ class MCHealthTests(unittest.TestCase):
             self.assertEqual(recovered['status'], 'ok')
             self.assertIn('ripristinato dopo un errore', output)
             self.assertEqual(run()[1], '')
+            self.__class__.ws_credential_unavailable = True
+            try:
+                partial, output = run()
+                self.assertEqual(partial['status'], 'partial')
+                self.assertIn('parziale', output.lower())
+                repeated_partial, output = run()
+                self.assertEqual(repeated_partial['status'], 'partial')
+                self.assertEqual(output, '')
+            finally:
+                self.__class__.ws_credential_unavailable = False
+            fully_recovered, output = run()
+            self.assertEqual(fully_recovered['status'], 'ok')
+            self.assertIn('copertura completa ripristinata', output)
             saved = home / 'run/mc-health-watchdog.json'
             self.assertEqual(json.loads(saved.read_text())['status'], 'ok')
             self.assertEqual(stat.S_IMODE(saved.stat().st_mode), 0o600)
